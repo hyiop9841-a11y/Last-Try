@@ -1,0 +1,97 @@
+name: Build eSewa APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+
+      - name: Stage web files
+        run: |
+          WEB=public; [ -f public/index.html ] || WEB=.
+          APK=apk; [ -d apk ] || APK=android-app
+          echo "WEB=$WEB" >> "$GITHUB_ENV"
+          echo "APK=$APK" >> "$GITHUB_ENV"
+          mkdir -p build/assets build/gen build/classes build/dex dist
+          cp "$WEB/index.html" "$WEB/app.html" "$WEB/manifest.json" "$WEB/sw.js" "$WEB/jsqr.min.js" build/assets/
+          cp "$WEB/icons-src.webp" build/assets/ 2>/dev/null || true
+          cp -r "$WEB/icons" build/assets/icons
+
+      - name: Compile resources and link APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          AJ="$ANDROID_HOME/platforms/android-34/android.jar"
+          "$BT/aapt2" compile --dir "$APK/res" -o build/res.zip
+          "$BT/aapt2" link -o build/app-unsigned.apk -I "$AJ" \
+            --manifest "$APK/AndroidManifest.xml" --java build/gen \
+            --auto-add-overlay -A build/assets \
+            --min-sdk-version 21 --target-sdk-version 34 build/res.zip
+
+      - name: Compile Java and build DEX
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          AJ="$ANDROID_HOME/platforms/android-34/android.jar"
+          javac -source 17 -target 17 -classpath "$AJ" -d build/classes \
+            $(find build/gen -name R.java) "$APK/src/com/esewa/app/MainActivity.java"
+          (cd build/classes && jar cf ../classes.jar .)
+          "$BT/d8" --release --output build/dex build/classes.jar
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile('build/app-unsigned.apk', 'a', zipfile.ZIP_DEFLATED)
+          z.write('build/dex/classes.dex', 'classes.dex')
+          z.close()
+          PY
+
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: build/esewa.jks
+          key: esewa-signing-key-v1
+
+      - name: Sign APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          if [ ! -f build/esewa.jks ]; then
+            keytool -genkeypair -keystore build/esewa.jks -alias esewa -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass esewa123 -keypass esewa123 -dname "CN=eSewa App, O=eSewa, C=NP"
+          fi
+          "$BT/zipalign" -f 4 build/app-unsigned.apk build/app-aligned.apk
+          "$BT/apksigner" sign --ks build/esewa.jks --ks-pass pass:esewa123 --key-pass pass:esewa123 \
+            --out dist/eSewa.apk build/app-aligned.apk
+          "$BT/apksigner" verify --verbose dist/eSewa.apk | head -8
+          ls -lh dist/eSewa.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eSewa-apk
+          path: dist/eSewa.apk
+
+      - name: Publish APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view apk-latest >/dev/null 2>&1 || \
+            gh release create apk-latest --title "eSewa APK" --notes "Installable offline Android app. Download eSewa.apk below and open it on your phone."
+          gh release upload apk-latest dist/eSewa.apk --clobber

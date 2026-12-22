@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eSewa App — Download files (ZIP)</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #f2f6f4; color: #16241d; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 1.25rem; margin: 0 0 6px; color: #137a44; }
+  p { line-height: 1.5; margin: 8px 0; font-size: .94rem; }
+  .card { background: #fff; border-radius: 16px; padding: 18px; box-shadow: 0 6px 24px rgba(15, 60, 38, .10); margin-top: 16px; }
+  #status { font-size: .9rem; color: #3c4d44; white-space: pre-line; }
+  a.btn { display: block; text-align: center; margin-top: 14px; background: #22a45d; color: #fff; text-decoration: none; font-weight: 700; padding: 14px 18px; border-radius: 12px; font-size: 1rem; pointer-events: none; opacity: .45; }
+  a.btn.ready { pointer-events: auto; opacity: 1; }
+  ol { padding-left: 20px; font-size: .9rem; line-height: 1.55; }
+  code { background: #eef3f0; padding: 1px 5px; border-radius: 5px; font-size: .85em; }
+  a.back { color: #137a44; font-size: .9rem; text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="index.html">← Back to login</a>
+  <h1>eSewa app files (all-in-one ZIP)</h1>
+  <p>This ZIP contains the complete web app (root files + <code>icons/</code>), the Android APK source (<code>apk/</code>) and the GitHub Actions workflow (<code>.github/workflows/build-apk.yml</code>) that builds the installable <code>eSewa.apk</code>.</p>
+
+  <div class="card">
+    <div id="status">Preparing files…</div>
+    <a id="dl" class="btn" download="esewa-app.zip">⬇ Download esewa-app.zip</a>
+  </div>
+
+  <div class="card">
+    <p style="margin-top:0"><strong>How to get the APK</strong></p>
+    <ol>
+      <li>Unzip this file and upload <em>everything inside</em> (including the <code>.github</code> and <code>apk</code> folders) to the root of your GitHub repo.</li>
+      <li>On GitHub open the <strong>Actions</strong> tab → <em>Build eSewa APK</em>. It runs by itself after upload (you can also press <em>Run workflow</em>).</li>
+      <li>After ~2 minutes open <strong>Releases</strong> → <strong>eSewa APK</strong> → download <code>eSewa.apk</code> on your phone and install it.</li>
+    </ol>
+  </div>
+</div>
+
+<script>
+(async () => {
+  const statusEl = document.getElementById('status');
+  const dl = document.getElementById('dl');
+  const enc = new TextEncoder();
+
+  const WEB_ROOT_FILES = ["README.md", "app.html", "icons-src.webp", "index.html", "jsqr.min.js", "manifest.json", "sw.js"];
+  const ICON_FILES = ["airlines.webp", "app-144.png", "app-192.png", "app-48.png", "app-512.png", "app-72.png", "app-96.png", "app-maskable-512.png", "avatar.mp4", "avatar.webm", "avatar.webp", "bank.webp", "splash.jpg", "check.mp4", "check.webm", "stmt-esewa.webp", "bus.webp", "datavoice.webp", "education.webp", "electricity.webp", "events.webp", "govt.webp", "home.webp", "hotels.webp", "internet.webp", "intl.webp", "khanepani.webp", "load.webp", "more.webp", "movies.webp", "ntag.webp", "qr.webp", "remit.webp", "send.webp", "statement.webp", "support.webp", "topup.webp"];
+  const APK_FILES = [
+    ["apk/AndroidManifest.xml", "apk/AndroidManifest.xml"],
+    ["apk/src/com/esewa/app/MainActivity.java", "apk/src/com/esewa/app/MainActivity.java"],
+    ["apk/res/values/styles.xml", "apk/res/values/styles.xml"],
+    ["apk/build-apk.yml", ".github/workflows/build-apk.yml"]
+  ];
+  for (const d of ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]) {
+    APK_FILES.push(["apk/res/mipmap-" + d + "/ic_launcher.png", "apk/res/mipmap-" + d + "/ic_launcher.png"]);
+    APK_FILES.push(["apk/res/mipmap-" + d + "/ic_launcher_round.png", "apk/res/mipmap-" + d + "/ic_launcher_round.png"]);
+  }
+
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(b) { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+
+  async function deflateRaw(bytes) {
+    const cs = new CompressionStream("deflate-raw");
+    const w = cs.writable.getWriter();
+    const done = new Response(cs.readable).arrayBuffer();
+    await w.write(bytes); await w.close();
+    return new Uint8Array(await done);
+  }
+
+  function dosDateTime(d) {
+    return {
+      time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+      date: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()
+    };
+  }
+
+  async function buildZip(entries) {
+    const dt = dosDateTime(new Date());
+    const parts = [], central = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nameBytes = enc.encode(e.name);
+      const data = e.data;
+      const crc = crc32(data);
+      let body = data, method = 0;
+      if (data.length > 0) {
+        try { const p = await deflateRaw(data); if (p.length < data.length) { body = p; method = 8; } } catch (_) {}
+      }
+      const local = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(local.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, method, true); lv.setUint16(10, dt.time, true); lv.setUint16(12, dt.date, true);
+      lv.setUint32(14, crc, true); lv.setUint32(18, body.length, true); lv.setUint32(22, data.length, true);
+      lv.setUint16(26, nameBytes.length, true);
+      local.set(nameBytes, 30);
+      parts.push(local, body);
+      central.push({ nameBytes, crc, compSize: body.length, size: data.length, method, offset });
+      offset += local.length + body.length;
+    }
+    const cd = [];
+    let cdSize = 0;
+    for (const c of central) {
+      const h = new Uint8Array(46 + c.nameBytes.length);
+      const v = new DataView(h.buffer);
+      v.setUint32(0, 0x02014b50, true); v.setUint16(4, 20, true); v.setUint16(6, 20, true);
+      v.setUint16(8, 0x0800, true); v.setUint16(10, c.method, true);
+      v.setUint16(12, dt.time, true); v.setUint16(14, dt.date, true);
+      v.setUint32(16, c.crc, true); v.setUint32(20, c.compSize, true); v.setUint32(24, c.size, true);
+      v.setUint16(28, c.nameBytes.length, true); v.setUint32(42, c.offset, true);
+      h.set(c.nameBytes, 46);
+      cd.push(h); cdSize += h.length;
+    }
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, central.length, true); ev.setUint16(10, central.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    return new Blob([...parts, ...cd, eocd], { type: "application/zip" });
+  }
+
+  async function verifyZip(buf) {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("no end-of-zip record");
+    const total = dv.getUint16(eocd + 10, true);
+    let p = dv.getUint32(eocd + 16, true);
+    let ok = 0;
+    for (let n = 0; n < total; n++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("bad directory entry " + n);
+      const method = dv.getUint16(p + 10, true);
+      const crc = dv.getUint32(p + 16, true);
+      const csize = dv.getUint32(p + 20, true);
+      const usize = dv.getUint32(p + 24, true);
+      const nlen = dv.getUint16(p + 28, true);
+      const elen = dv.getUint16(p + 30, true);
+      const clen = dv.getUint16(p + 32, true);
+      const off = dv.getUint32(p + 42, true);
+      if (dv.getUint32(off, true) !== 0x04034b50) throw new Error("bad file header " + n);
+      const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+      const raw = buf.subarray(start, start + csize);
+      let data;
+      if (method === 0) data = raw;
+      else {
+        const ds = new DecompressionStream("deflate-raw");
+        const w = ds.writable.getWriter();
+        const done = new Response(ds.readable).arrayBuffer();
+        await w.write(raw); await w.close();
+        data = new Uint8Array(await done);
+      }
+      if (data.length !== usize) throw new Error("size mismatch in entry " + n);
+      if (crc32(data) !== crc) throw new Error("checksum mismatch in entry " + n);
+      ok++;
+      p += 46 + nlen + elen + clen;
+    }
+    if (ok !== total) throw new Error("entry count mismatch");
+    return ok;
+  }
+
+  try {
+    const list = [];
+    for (const f of WEB_ROOT_FILES) list.push([f, f]);
+    for (const f of ICON_FILES) list.push(["icons/" + f, "icons/" + f]);
+    for (const [src, dest] of APK_FILES) list.push([src, dest]);
+
+    // Files are fetched in small slices from /api/chunk so large files (app.html)
+    // never need one big response.
+    async function loadFile(path) {
+      const CHUNK = 1500000;
+      const parts = [];
+      let off = 0, total = -1;
+      for (;;) {
+        let res;
+        try {
+          res = await fetch("/api/chunk?path=" + encodeURIComponent(path) + "&off=" + off + "&len=" + CHUNK, { cache: "no-store" });
+        } catch (e) {
+          throw new Error("cannot load " + path + " (" + (e && e.message ? e.message : e) + ")");
+        }
+        if (!res.ok) throw new Error("missing " + path + " (" + res.status + ")");
+        if (total < 0) total = parseInt(res.headers.get("X-Total-Length") || "0", 10);
+        const buf = new Uint8Array(await res.arrayBuffer());
+        parts.push(buf);
+        off += buf.length;
+        if (buf.length === 0 || off >= total) break;
+      }
+      if (total >= 0 && off !== total) throw new Error("short read for " + path + " (" + off + "/" + total + ")");
+      const out = new Uint8Array(off);
+      let p = 0;
+      for (const part of parts) { out.set(part, p); p += part.length; }
+      return out;
+    }
+
+    const entries = [];
+    let i = 0;
+    for (const [src, dest] of list) {
+      i++;
+      statusEl.textContent = "Packing " + i + " / " + list.length + " — " + src;
+      entries.push({ name: dest, data: await loadFile(src) });
+    }
+
+    statusEl.textContent = "Compressing " + entries.length + " files…";
+    const blob = await buildZip(entries);
+    statusEl.textContent = "Checking the archive…";
+    const checked = await verifyZip(new Uint8Array(await blob.arrayBuffer()));
+    const url = URL.createObjectURL(blob);
+    dl.href = url;
+    dl.classList.add("ready");
+    dl.textContent = "⬇ Download esewa-app.zip (" + (blob.size / 1048576).toFixed(2) + " MB)";
+    statusEl.textContent = "ZIP READY · " + checked + " files verified · " + blob.size + " bytes";
+    window.__zipBlob = blob;
+  } catch (err) {
+    statusEl.textContent = "ZIP FAIL: " + (err && err.message ? err.message : err);
+  }
+})();
+</script>
+</body>
+</html>
